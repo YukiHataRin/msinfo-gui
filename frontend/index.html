@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>系統監控儀表板</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Phosphor Icons 圖示庫 -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <style>
+        /* 自定義樣式 */
+        body {
+            background-color: #111827; /* 深灰藍背景 */
+            color: #d1d5db; /* 淺灰色文字 */
+            font-family: 'Inter', sans-serif;
+        }
+        .card {
+            background-color: #1f2937; /* 卡片背景色 */
+            border: 1px solid #374151; /* 卡片邊框 */
+            border-radius: 0.75rem; /* 圓角 */
+            padding: 1.5rem;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+        }
+        .progress-bar-bg {
+            background-color: #374151; /* 進度條背景 */
+        }
+        .progress-bar-fill {
+            transition: width 0.5s ease-in-out; /* 進度條動畫 */
+        }
+        .table-header {
+            background-color: #374151;
+        }
+        /* 讓表格在小螢幕上可以水平滾動 */
+        .table-container {
+            overflow-x: auto;
+        }
+        /* 轉圈圈的載入動畫 */
+        .loader {
+            border: 4px solid #374151;
+            border-left-color: #3b82f6;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+    <!-- 引入 Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body class="p-4 sm:p-6 lg:p-8">
+
+    <div id="loading-overlay" class="fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50">
+        <div class="loader"></div>
+    </div>
+
+    <div id="error-overlay" class="hidden fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-40 text-center p-4">
+        <div>
+            <i class="ph-bold ph-warning-circle text-red-500 text-5xl mb-4"></i>
+            <h2 id="error-title" class="text-xl font-bold text-white mb-2">發生錯誤</h2>
+            <p id="error-message" class="text-gray-400"></p>
+        </div>
+    </div>
+
+    <div class="max-w-7xl mx-auto">
+        <!-- 頂部標題和控制項 -->
+        <header class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6">
+            <div>
+                <h1 class="text-3xl font-bold text-white">系統監控儀表板</h1>
+                <p id="last-updated" class="text-sm text-gray-400 mt-1">正在獲取資料...</p>
+            </div>
+            <button id="refresh-btn" class="mt-4 sm:mt-0 flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition duration-300 shadow-md">
+                <i class="ph ph-arrows-clockwise"></i>
+                <span>刷新</span>
+            </button>
+        </header>
+
+        <!-- 主要內容網格 -->
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- 左側欄位 -->
+            <div class="lg:col-span-1 flex flex-col gap-6">
+                <!-- CPU 卡片 -->
+                <div id="cpu-card" class="card"></div>
+                <!-- RAM 卡片 -->
+                <div id="ram-card" class="card"></div>
+            </div>
+
+            <!-- 右側主要欄位 -->
+            <div class="lg:col-span-2 flex flex-col gap-6">
+                 <!-- GPU 卡片 -->
+                <div id="gpu-card" class="card"></div>
+                <!-- Disk 卡片 -->
+                <div id="disk-card" class="card"></div>
+                <!-- Ports 卡片 -->
+                <div id="ports-card" class="card"></div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        // --- 設定值 ---
+        let API_URL = ''; // 將從 config.json 讀取
+
+        // --- DOM 元素 ---
+        const cpuCard = document.getElementById('cpu-card');
+        const ramCard = document.getElementById('ram-card');
+        const diskCard = document.getElementById('disk-card');
+        const gpuCard = document.getElementById('gpu-card');
+        const portsCard = document.getElementById('ports-card');
+        const lastUpdatedEl = document.getElementById('last-updated');
+        const refreshBtn = document.getElementById('refresh-btn');
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const errorOverlay = document.getElementById('error-overlay');
+        const errorTitle = document.getElementById('error-title');
+        const errorMessage = document.getElementById('error-message');
+
+        // --- 渲染函式 (與前一版相同，保持不變) ---
+        function renderProgress(percentage) {
+            let colorClass = 'bg-green-500';
+            if (percentage > 75) colorClass = 'bg-yellow-500';
+            if (percentage > 90) colorClass = 'bg-red-500';
+            return `<div class="w-full progress-bar-bg rounded-full h-2.5"><div class="progress-bar-fill ${colorClass} h-2.5 rounded-full" style="width: ${percentage}%"></div></div>`;
+        }
+        function renderCPU(cpu) {
+            const usage = cpu.total_usage_percent;
+            cpuCard.innerHTML = `<h2 class="text-xl font-semibold text-white mb-4 flex items-center gap-2"><i class="ph ph-cpu text-blue-400"></i>CPU</h2><div class="space-y-3"><div class="flex justify-between items-center"><span class="font-medium">總使用率</span><span class="font-bold text-lg text-white">${usage.toFixed(1)}%</span></div>${renderProgress(usage)}<div class="border-t border-gray-700 my-2"></div><div class="flex justify-between text-sm"><span>邏輯核心</span><span class="font-mono">${cpu.logical_cores}</span></div><div class="flex justify-between text-sm"><span>物理核心</span><span class="font-mono">${cpu.physical_cores}</span></div><div class="flex justify-between text-sm"><span>目前頻率</span><span class="font-mono">${cpu.current_frequency_mhz.toFixed(0)} MHz</span></div></div>`;
+        }
+        function renderRAM(ram) {
+            ramCard.innerHTML = `<h2 class="text-xl font-semibold text-white mb-4 flex items-center gap-2"><i class="ph ph-memory text-green-400"></i>記憶體 (RAM)</h2><div class="space-y-3"><div class="flex justify-between items-center"><span class="font-medium">使用率</span><span class="font-bold text-lg text-white">${ram.usage_percent.toFixed(1)}%</span></div>${renderProgress(ram.usage_percent)}<div class="border-t border-gray-700 my-2"></div><div class="flex justify-between text-sm"><span>已使用</span><span class="font-mono">${ram.used_gb} GB</span></div><div class="flex justify-between text-sm"><span>可用</span><span class="font-mono">${ram.available_gb} GB</span></div><div class="flex justify-between text-sm"><span>總容量</span><span class="font-mono">${ram.total_gb} GB</span></div></div>`;
+        }
+        function renderGPU(gpu) {
+            let content = `<h2 class="text-xl font-semibold text-white mb-4 flex items-center gap-2"><i class="ph ph-game-controller text-purple-400"></i>顯示卡 (GPU)</h2>`;
+            if (gpu.status === 'error' || (gpu.status === 'success' && !gpu.data)) {
+                 content += `<p class="text-gray-400">${gpu.message || '找不到 GPU 資訊。'}</p>`;
+            } else {
+                content += '<div class="space-y-6">';
+                gpu.data.forEach(g => {
+                    content += `<div><p class="font-bold text-white mb-3">${g.name}</p><div class="space-y-3"><div class="flex justify-between text-sm"><span>溫度</span><span class="font-mono">${g.temperature_celsius}°C</span></div><div class="flex justify-between items-center text-sm"><span class="font-medium">GPU 使用率</span><span class="font-mono">${g.utilization_percent}%</span></div>${renderProgress(g.utilization_percent)}<div class="flex justify-between items-center text-sm pt-2"><span class="font-medium">VRAM 使用率</span><span class="font-mono">${g.vram_usage_percent}% (${g.vram_used_gb} / ${g.vram_total_gb} GB)</span></div>${renderProgress(g.vram_usage_percent)}</div></div>`;
+                });
+                content += '</div>';
+            }
+            gpuCard.innerHTML = content;
+        }
+        function renderDisk(disks) {
+            let content = `<h2 class="text-xl font-semibold text-white mb-4 flex items-center gap-2"><i class="ph ph-hard-drives text-yellow-400"></i>硬碟 (Disk)</h2><div class="space-y-4">`;
+            if (disks.length === 0) {
+                 content += `<p class="text-gray-400">找不到 nvme 或 sda 硬碟裝置。</p>`;
+            } else {
+                disks.forEach(disk => {
+                    content += `<div><div class="flex justify-between text-sm mb-1"><span class="font-bold text-white">${disk.device} (${disk.mountpoint})</span><span>${disk.usage_percent}%</span></div>${renderProgress(disk.usage_percent)}<div class="flex justify-between text-xs mt-1 text-gray-400"><span>${disk.used_gb} GB / ${disk.total_gb} GB</span><span>${disk.filesystem_type}</span></div></div>`;
+                });
+            }
+            content += '</div>';
+            diskCard.innerHTML = content;
+        }
+        function renderPorts(portsData) {
+            let content = `<h2 class="text-xl font-semibold text-white mb-4 flex items-center gap-2"><i class="ph ph-plugs-connected text-red-400"></i>佔用的網路埠</h2>`;
+            if (portsData.occupied_ports.length === 0) {
+                 content += `<p class="text-gray-400">目前沒有任何被佔用的網路埠。</p>`;
+            } else {
+                 content += `<div class="table-container"><table class="w-full text-sm text-left"><thead class="text-xs text-gray-300 uppercase table-header"><tr><th scope="col" class="px-4 py-2 rounded-l-lg">埠號 (Port)</th><th scope="col" class="px-4 py-2">協定</th><th scope="col" class="px-4 py-2">PID</th><th scope="col" class="px-4 py-2 rounded-r-lg">行程名稱</th></tr></thead><tbody>${portsData.occupied_ports.map(p => `<tr class="border-b border-gray-700"><td class="px-4 py-2 font-mono text-white">${p.port}</td><td class="px-4 py-2 font-mono">${p.protocol}</td><td class="px-4 py-2 font-mono">${p.pid || 'N/A'}</td><td class="px-4 py-2 font-mono truncate max-w-[120px] sm:max-w-none">${p.process_name}</td></tr>`).join('')}</tbody></table></div>`;
+            }
+             portsCard.innerHTML = content;
+        }
+
+        // --- 錯誤處理函式 ---
+        function showError(title, message) {
+            errorTitle.textContent = title;
+            errorMessage.innerHTML = message;
+            errorOverlay.classList.remove('hidden');
+            if (autoRefreshInterval) {
+                clearInterval(autoRefreshInterval);
+            }
+        }
+
+        // --- 主要邏輯 ---
+        let isFirstLoad = true;
+        let autoRefreshInterval;
+
+        async function fetchData() {
+            if (!API_URL) {
+                console.error("API URL 尚未設定，無法獲取資料。");
+                return;
+            }
+            try {
+                if(isFirstLoad) {
+                    loadingOverlay.classList.remove('hidden');
+                }
+
+                // 一次性獲取 CPU, RAM, Disk, GPU 資料
+                const response = await fetch(`${API_URL}/`);
+                if (!response.ok) throw new Error(`HTTP 錯誤! 狀態: ${response.status}`);
+                const data = await response.json();
+                
+                // 另外獲取 Ports 資料
+                const portsResponse = await fetch(`${API_URL}/ports/occupied`);
+                if (!portsResponse.ok) throw new Error(`獲取 Ports 資訊時發生錯誤! 狀態: ${portsResponse.status}`);
+                const portsData = await portsResponse.json();
+
+                // 渲染所有元件
+                renderCPU(data.cpu);
+                renderRAM(data.ram);
+                renderDisk(data.disk);
+                renderGPU(data.gpu);
+                renderPorts(portsData);
+
+                lastUpdatedEl.textContent = `最後更新於: ${new Date().toLocaleTimeString()}`;
+                errorOverlay.classList.add('hidden');
+
+            } catch (error) {
+                console.error("無法獲取系統資訊:", error);
+                showError(
+                    '無法連接到後端 API',
+                    `請確認您的 FastAPI 伺服器正在 <code class="bg-gray-700 text-yellow-400 px-2 py-1 rounded">${API_URL}</code> 上執行。`
+                );
+            } finally {
+                if (isFirstLoad) {
+                    loadingOverlay.classList.add('hidden');
+                    isFirstLoad = false;
+                }
+            }
+        }
+        
+        // **修改點**：頁面載入時，先讀取設定檔，再開始獲取資料
+        async function initializeApp() {
+            try {
+                const configResponse = await fetch('config.json');
+                if (!configResponse.ok) {
+                    throw new Error(`伺服器回應狀態為 ${configResponse.status}`);
+                }
+                const config = await configResponse.json();
+                API_URL = config.apiUrl;
+
+                // 成功讀取設定後，開始抓取資料
+                await fetchData();
+                // 設定每 5 秒自動更新
+                autoRefreshInterval = setInterval(fetchData, 5000);
+
+            } catch (error) {
+                console.error("設定檔載入失敗:", error);
+                showError(
+                    '無法載入設定檔',
+                    '請確認 <code class="bg-gray-700 text-yellow-400 px-2 py-1 rounded">config.json</code> 檔案存在於同一個目錄下且格式正確。'
+                );
+                loadingOverlay.classList.add('hidden');
+            }
+        }
+
+
+        // 頁面載入時啟動初始化函式
+        document.addEventListener('DOMContentLoaded', initializeApp);
+
+        // 刷新按鈕事件
+        refreshBtn.addEventListener('click', fetchData);
+
+    </script>
+</body>
+</html>
+
